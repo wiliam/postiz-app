@@ -6,7 +6,10 @@ import {
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
 import dayjs from 'dayjs';
-import { SocialAbstract } from '@gitroom/nestjs-libraries/integrations/social.abstract';
+import {
+  BadBody,
+  SocialAbstract,
+} from '@gitroom/nestjs-libraries/integrations/social.abstract';
 import axios from 'axios';
 import FormDataNew from 'form-data';
 import mime from 'mime-types';
@@ -97,6 +100,27 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
     };
   }
 
+  private assertNoVkError(response: any, context: string): void {
+    if (response?.error) {
+      throw new BadBody(
+        this.identifier,
+        JSON.stringify(response),
+        {} as BodyInit,
+        `VK ${context}: ${response.error.error_code} ${response.error.error_msg}`
+      );
+    }
+  }
+
+  private getVkCreds(integration: Integration): {
+    token: string;
+    groupId: string;
+  } {
+    const { token, groupId } = JSON.parse(
+      AuthService.fixedDecryption(integration.customInstanceDetails!)
+    );
+    return { token, groupId };
+  }
+
   private async uploadMedia(
     groupId: string,
     accessToken: string,
@@ -111,6 +135,11 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
               : `https://api.vk.com/method/photos.getWallUploadServer?group_id=${groupId}&access_token=${accessToken}&v=5.251`
           )
         ).json();
+
+        this.assertNoVkError(
+          all,
+          hasExtension(media.path, 'mp4') ? 'video.save' : 'photos.getWallUploadServer'
+        );
 
         const { data } = await axios.get(media.path!, {
           responseType: 'stream',
@@ -145,17 +174,19 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
         formSend.append('hash', value.hash);
         formSend.append('group_id', groupId);
 
-        const [savedPhoto] = (
-          await (
-            await this.fetch(
-              `https://api.vk.com/method/photos.saveWallPhoto?access_token=${accessToken}&v=5.251`,
-              {
-                method: 'POST',
-                body: formSend,
-              }
-            )
-          ).json()
-        ).response;
+        const savedPhotoResponse = await (
+          await this.fetch(
+            `https://api.vk.com/method/photos.saveWallPhoto?access_token=${accessToken}&v=5.251`,
+            {
+              method: 'POST',
+              body: formSend,
+            }
+          )
+        ).json();
+
+        this.assertNoVkError(savedPhotoResponse, 'photos.saveWallPhoto');
+
+        const [savedPhoto] = savedPhotoResponse.response;
 
         return {
           id: savedPhoto.id,
@@ -172,9 +203,7 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
     postDetails: PostDetails[],
     integration: Integration
   ): Promise<PostResponse[]> {
-    const { groupId } = JSON.parse(
-      AuthService.fixedDecryption(integration.customInstanceDetails!)
-    );
+    const { groupId } = this.getVkCreds(integration);
 
     const [firstPost] = postDetails;
 
@@ -193,7 +222,7 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
       );
     }
 
-    const { response } = await (
+    const postResponse = await (
       await this.fetch(
         `https://api.vk.com/method/wall.post?v=5.251&access_token=${accessToken}`,
         {
@@ -202,6 +231,10 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
         }
       )
     ).json();
+
+    this.assertNoVkError(postResponse, 'wall.post');
+
+    const { response } = postResponse;
 
     return [
       {
@@ -221,9 +254,7 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
     postDetails: PostDetails[],
     integration: Integration
   ): Promise<PostResponse[]> {
-    const { groupId } = JSON.parse(
-      AuthService.fixedDecryption(integration.customInstanceDetails!)
-    );
+    const { groupId } = this.getVkCreds(integration);
 
     const [commentPost] = postDetails;
 
@@ -247,7 +278,7 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
       );
     }
 
-    const { response } = await (
+    const commentResponse = await (
       await this.fetch(
         `https://api.vk.com/method/wall.createComment?v=5.251&access_token=${accessToken}`,
         {
@@ -256,6 +287,10 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
         }
       )
     ).json();
+
+    this.assertNoVkError(commentResponse, 'wall.createComment');
+
+    const { response } = commentResponse;
 
     return [
       {
