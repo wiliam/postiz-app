@@ -7,103 +7,61 @@ import {
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
 import dayjs from 'dayjs';
 import { SocialAbstract } from '@gitroom/nestjs-libraries/integrations/social.abstract';
-import { createHash, randomBytes } from 'crypto';
 import axios from 'axios';
 import FormDataNew from 'form-data';
 import mime from 'mime-types';
 import { Integration } from '@prisma/client';
 import { hasExtension } from '@gitroom/helpers/utils/has.extension';
+import { AuthService } from '@gitroom/helpers/auth/auth.service';
 
 export class VkProvider extends SocialAbstract implements SocialProvider {
   override maxConcurrentJob = 2; // VK has moderate API limits
   identifier = 'vk';
   name = 'VK';
   isBetweenSteps = false;
-  scopes = [
-    'vkid.personal_info',
-    'email',
-    'wall',
-    'status',
-    'docs',
-    'photos',
-    'video',
-  ];
+  scopes = [] as string[];
 
   editor = 'normal' as const;
   maxLength() {
     return 2048;
   }
 
-  async refreshToken(refresh: string): Promise<AuthTokenDetails> {
-    const [oldRefreshToken, device_id] = refresh.split('&&&&');
-    const formData = new FormData();
-    formData.append('grant_type', 'refresh_token');
-    formData.append('refresh_token', oldRefreshToken);
-    formData.append('client_id', process.env.VK_ID!);
-    formData.append('device_id', device_id);
-    formData.append('state', makeId(32));
-    formData.append('scope', this.scopes.join(' '));
-
-    const { access_token, refresh_token, expires_in } = await (
-      await this.fetch('https://id.vk.com/oauth2/auth', {
-        method: 'POST',
-        body: formData,
-      })
-    ).json();
-
-    const newFormData = new FormData();
-    newFormData.append('client_id', process.env.VK_ID!);
-    newFormData.append('access_token', access_token);
-
-    const {
-      user: { user_id, first_name, last_name, avatar },
-    } = await (
-      await this.fetch('https://id.vk.com/oauth2/user_info', {
-        method: 'POST',
-        body: newFormData,
-      })
-    ).json();
-
-    return {
-      id: user_id,
-      name: first_name + ' ' + last_name,
-      accessToken: access_token,
-      refreshToken: refresh_token + '&&&&' + device_id,
-      expiresIn: dayjs().add(expires_in, 'seconds').unix() - dayjs().unix(),
-      picture: avatar || '',
-      username: first_name.toLowerCase(),
-    };
+  async customFields() {
+    return [
+      {
+        key: 'token',
+        label: 'Community access token',
+        validation: `/^.{20,}$/`,
+        type: 'password' as const,
+        hint: 'Community → Manage → API usage → Access tokens. Scopes: wall, photos, docs, stories',
+      },
+      {
+        key: 'groupId',
+        label: 'Community ID (digits only)',
+        validation: `/^\\d+$/`,
+        type: 'text' as const,
+      },
+    ];
   }
 
   async generateAuthUrl() {
-    const state = makeId(32);
-    const codeVerifier = randomBytes(64).toString('base64url');
-    const challenge = Buffer.from(
-      createHash('sha256').update(codeVerifier).digest()
-    )
-      .toString('base64')
-      .replace(/=*$/g, '')
-      .replace(/\+/g, '-')
-      .replace(/\//g, '_');
-
+    const state = makeId(6);
     return {
-      url:
-        'https://id.vk.com/authorize' +
-        `?response_type=code` +
-        `&client_id=${process.env.VK_ID}` +
-        `&code_challenge_method=S256` +
-        `&code_challenge=${challenge}` +
-        `&redirect_uri=${encodeURIComponent(
-          `${
-            process?.env.FRONTEND_URL?.indexOf('https') == -1
-              ? `https://redirectmeto.com/${process?.env.FRONTEND_URL}`
-              : `${process?.env.FRONTEND_URL}`
-          }/integrations/social/vk`
-        )}` +
-        `&state=${state}` +
-        `&scope=${encodeURIComponent(this.scopes.join(' '))}`,
-      codeVerifier,
+      url: '',
+      codeVerifier: makeId(10),
       state,
+    };
+  }
+
+  async refreshToken(refresh: string): Promise<AuthTokenDetails> {
+    return {
+      id: '',
+      name: '',
+      accessToken: '',
+      refreshToken: '',
+      expiresIn: 0,
+      picture: '',
+      username: '',
     };
   }
 
@@ -111,67 +69,46 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
     code: string;
     codeVerifier: string;
     refresh?: string;
-  }) {
-    const [code, device_id] = params.code.split('&&&&');
-
-    const formData = new FormData();
-    formData.append('client_id', process.env.VK_ID!);
-    formData.append('grant_type', 'authorization_code');
-    formData.append('code_verifier', params.codeVerifier);
-    formData.append('device_id', device_id);
-    formData.append('code', code);
-    formData.append(
-      'redirect_uri',
-      `${
-        process?.env.FRONTEND_URL?.indexOf('https') == -1
-          ? `https://redirectmeto.com/${process?.env.FRONTEND_URL}`
-          : `${process?.env.FRONTEND_URL}`
-      }/integrations/social/vk`
+  }): Promise<AuthTokenDetails | string> {
+    const { token, groupId } = JSON.parse(
+      Buffer.from(params.code, 'base64').toString()
     );
 
-    const { access_token, scope, refresh_token, expires_in } = await (
-      await this.fetch('https://id.vk.com/oauth2/auth', {
-        method: 'POST',
-        body: formData,
-      })
+    const { response } = await (
+      await this.fetch(
+        `https://api.vk.com/method/groups.getById?group_id=${groupId}&access_token=${token}&v=5.251`
+      )
     ).json();
 
-    const newFormData = new FormData();
-    newFormData.append('client_id', process.env.VK_ID!);
-    newFormData.append('access_token', access_token);
+    const group = response?.groups?.[0] ?? response?.[0];
 
-    const {
-      user: { user_id, first_name, last_name, avatar },
-    } = await (
-      await this.fetch('https://id.vk.com/oauth2/user_info', {
-        method: 'POST',
-        body: newFormData,
-      })
-    ).json();
+    if (!group?.id) {
+      return 'Invalid community token or community ID';
+    }
 
     return {
-      id: user_id,
-      name: first_name + ' ' + last_name,
-      accessToken: access_token,
-      refreshToken: refresh_token + '&&&&' + device_id,
-      expiresIn: dayjs().add(expires_in, 'seconds').unix() - dayjs().unix(),
-      picture: avatar || '',
-      username: first_name.toLowerCase(),
+      id: `vk-group-${group.id}`,
+      name: group.name,
+      accessToken: token,
+      refreshToken: '',
+      expiresIn: dayjs().add(100, 'years').unix() - dayjs().unix(),
+      picture: group.photo_200 || '',
+      username: group.screen_name || String(group.id),
     };
   }
 
   private async uploadMedia(
-    userId: string,
+    groupId: string,
     accessToken: string,
     post: PostDetails
-  ): Promise<{ id: string; type: string }[]> {
+  ): Promise<{ id: string; type: string; ownerId: string }[]> {
     return await Promise.all(
       (post?.media || []).map(async (media) => {
         const all = await (
           await this.fetch(
             hasExtension(media.path, 'mp4')
-              ? `https://api.vk.com/method/video.save?access_token=${accessToken}&v=5.251`
-              : `https://api.vk.com/method/photos.getWallUploadServer?owner_id=${userId}&access_token=${accessToken}&v=5.251`
+              ? `https://api.vk.com/method/video.save?group_id=${groupId}&access_token=${accessToken}&v=5.251`
+              : `https://api.vk.com/method/photos.getWallUploadServer?group_id=${groupId}&access_token=${accessToken}&v=5.251`
           )
         ).json();
 
@@ -197,6 +134,7 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
         if (hasExtension(media.path, 'mp4')) {
           return {
             id: all.response.video_id,
+            ownerId: String(all.response.owner_id),
             type: 'video',
           };
         }
@@ -205,10 +143,11 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
         formSend.append('photo', value.photo);
         formSend.append('server', value.server);
         formSend.append('hash', value.hash);
+        formSend.append('group_id', groupId);
 
-        const { id } = (
+        const [savedPhoto] = (
           await (
-            await fetch(
+            await this.fetch(
               `https://api.vk.com/method/photos.saveWallPhoto?access_token=${accessToken}&v=5.251`,
               {
                 method: 'POST',
@@ -216,10 +155,11 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
               }
             )
           ).json()
-        ).response[0];
+        ).response;
 
         return {
-          id,
+          id: savedPhoto.id,
+          ownerId: String(savedPhoto.owner_id),
           type: 'photo',
         };
       })
@@ -227,28 +167,35 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
   }
 
   async post(
-    userId: string,
+    id: string,
     accessToken: string,
-    postDetails: PostDetails[]
+    postDetails: PostDetails[],
+    integration: Integration
   ): Promise<PostResponse[]> {
+    const { groupId } = JSON.parse(
+      AuthService.fixedDecryption(integration.customInstanceDetails!)
+    );
+
     const [firstPost] = postDetails;
 
     // Upload media for the first post
-    const mediaList = await this.uploadMedia(userId, accessToken, firstPost);
+    const mediaList = await this.uploadMedia(groupId, accessToken, firstPost);
 
     const body = new FormData();
     body.append('message', firstPost.message);
+    body.append('owner_id', `-${groupId}`);
+    body.append('from_group', '1');
 
     if (mediaList.length) {
       body.append(
         'attachments',
-        mediaList.map((p) => `${p.type}${userId}_${p.id}`).join(',')
+        mediaList.map((p) => `${p.type}${p.ownerId}_${p.id}`).join(',')
       );
     }
 
     const { response } = await (
       await this.fetch(
-        `https://api.vk.com/method/wall.post?v=5.251&access_token=${accessToken}&client_id=${process.env.VK_ID}`,
+        `https://api.vk.com/method/wall.post?v=5.251&access_token=${accessToken}`,
         {
           method: 'POST',
           body,
@@ -260,39 +207,49 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
       {
         id: firstPost.id,
         postId: String(response?.post_id),
-        releaseURL: `https://vk.com/feed?w=wall${userId}_${response?.post_id}`,
+        releaseURL: `https://vk.com/wall-${groupId}_${response?.post_id}`,
         status: 'completed',
       },
     ];
   }
 
   async comment(
-    userId: string,
+    id: string,
     postId: string,
     lastCommentId: string | undefined,
     accessToken: string,
     postDetails: PostDetails[],
     integration: Integration
   ): Promise<PostResponse[]> {
+    const { groupId } = JSON.parse(
+      AuthService.fixedDecryption(integration.customInstanceDetails!)
+    );
+
     const [commentPost] = postDetails;
 
     // Upload media for the comment
-    const mediaList = await this.uploadMedia(userId, accessToken, commentPost);
+    const mediaList = await this.uploadMedia(
+      groupId,
+      accessToken,
+      commentPost
+    );
 
     const body = new FormData();
     body.append('message', commentPost.message);
     body.append('post_id', postId);
+    body.append('owner_id', `-${groupId}`);
+    body.append('from_group', '1');
 
     if (mediaList.length) {
       body.append(
         'attachments',
-        mediaList.map((p) => `${p.type}${userId}_${p.id}`).join(',')
+        mediaList.map((p) => `${p.type}${p.ownerId}_${p.id}`).join(',')
       );
     }
 
     const { response } = await (
       await this.fetch(
-        `https://api.vk.com/method/wall.createComment?v=5.251&access_token=${accessToken}&client_id=${process.env.VK_ID}`,
+        `https://api.vk.com/method/wall.createComment?v=5.251&access_token=${accessToken}`,
         {
           method: 'POST',
           body,
@@ -304,7 +261,7 @@ export class VkProvider extends SocialAbstract implements SocialProvider {
       {
         id: commentPost.id,
         postId: String(response?.comment_id),
-        releaseURL: `https://vk.com/feed?w=wall${userId}_${postId}`,
+        releaseURL: `https://vk.com/wall-${groupId}_${postId}`,
         status: 'completed',
       },
     ];
